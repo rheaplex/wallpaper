@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Sandbox launcher for `lake comparator` on NixOS (set as COMPARATOR_BWRAP).
+#
+# The comparator's build step mounts a tmpfs over /run, which on NixOS hides
+# /run/current-system/sw/bin and with it the system tools (`dirname`, `git`)
+# that `lake` needs. This launcher appends the Nix store directory that symlink
+# points to (read-only, already visible in the sandbox) to the sandbox PATH and
+# otherwise passes every argument through to the real `bwrap` unchanged.
+sw=/run/current-system/sw/bin
+extra=
+if [ -x "$sw/readlink" ]; then
+  extra="$("$sw/readlink" -f "$sw")"
+fi
+
+args=()
+sandbox_path=
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--setenv" ] && [ "$2" = "PATH" ]; then
+    sandbox_path="$3"
+    args+=("--setenv" "PATH" "$3${extra:+:$extra}")
+    shift 3
+  elif [ "$1" = "--" ]; then
+    args+=("$@")
+    break
+  else
+    args+=("$1")
+    shift
+  fi
+done
+
+# Locate the real bwrap: this script is started with a minimal environment.
+real=
+IFS=: read -ra dirs <<< "${sandbox_path}:${PATH:-}:/run/wrappers/bin:$sw:/usr/bin:/bin"
+for d in "${dirs[@]}" /etc/profiles/per-user/*/bin /nix/var/nix/profiles/default/bin; do
+  if [ -n "$d" ] && [ -x "$d/bwrap" ]; then real="$d/bwrap"; break; fi
+done
+if [ -z "$real" ]; then
+  echo "comparator-bwrap: cannot find bwrap" >&2
+  exit 127
+fi
+exec "$real" "${args[@]}"
